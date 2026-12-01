@@ -8,8 +8,10 @@ from a same-kind prototype so unknown state survives unchanged.
 
 No sampled project ships with the repository: the default template is generated
 from the documented layout, so a new project carries no third-party bytes.
-Pass template=<saved MPJ> to clone that project's header, trailer and per-kind
-prototypes when unknown fields must be preserved exactly.
+Pass template=<saved MPJ>, or set MAPGIS_MPJ_TEMPLATE to one, to clone that
+project's header, trailer and per-kind prototypes when unknown fields must be
+preserved exactly (keep such samples in a private location, never in the source
+package).
 
 Evidence: two supplied projects (6 and 15 layers) round-trip byte-identically
 through read/write; a synthetic-template project opens in the MDI editor with
@@ -19,6 +21,7 @@ docs/PROJECT.md.
 from __future__ import annotations
 
 import math
+import os
 import struct
 from functools import lru_cache
 from pathlib import Path
@@ -95,13 +98,24 @@ def read_project(path) -> dict:
             "count": count, "extent": struct.unpack_from("<4d", data[:HEADER_SIZE], 14)}
 
 
+def _resolve_template(template):
+    """Return an explicit template, else MAPGIS_MPJ_TEMPLATE, else None."""
+    if template:
+        return template
+    return os.environ.get("MAPGIS_MPJ_TEMPLATE") or None
+
+
 def write_project(path, layers, *, extent=None, scale=None, template=None) -> dict:
     """Write an MPJ listing layers in draw order (bottom layer first).
 
     Each item is a file name or {"file": name, "visible": bool, "extent": box}.
     Layer files are not opened here: place them beside the project first,
     because a record stores a relative name only.
+
+    template may also be supplied through MAPGIS_MPJ_TEMPLATE; an explicitly
+    passed template always wins. Samples used this way stay outside the package.
     """
+    template = _resolve_template(template)
     if template:
         source = read_project(template)
         header_bytes, trailer = source["header"], source["trailer"]
