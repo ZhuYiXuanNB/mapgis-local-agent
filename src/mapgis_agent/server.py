@@ -183,6 +183,43 @@ def _register_legacy_tools(server, bridge, raster, workspaces, projects):
         return prepare_volume_plot(bridge,file,expected_sha256,parameters,template,request_id)
 
     @server.tool(annotations={'readOnlyHint':True,'openWorldHint':False})
+    def mapgis_project_info(file:str,expected_sha256:str|None=None)->dict:
+        """Read a saved MPJ without changing it: ordered layer names, per-layer kind/display state/box, header display extent, trailing blob size and the file SHA-256. Pass expected_sha256 to refuse a file that changed since it was hashed. Use mapgis_make_project to write a new project; this call only reports what the file already contains."""
+        import hashlib
+        from .project_writer import read_project
+        target = Path(file).resolve(strict=True)
+        raw = target.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if expected_sha256 is not None and digest.lower() != expected_sha256.lower():
+            raise BridgeError('STALE_SOURCE: project hash does not match expected_sha256')
+        project = read_project(target)
+        return {'artifact_type':'project.mpj','output':str(target),'sha256':digest,
+                'count':project['count'],'extent':list(project['extent']),
+                'trailer_bytes':len(project['trailer']),
+                'layers':[{'file':layer['file'],'kind':layer['kind'],'state':layer['state'],
+                           'extent':list(layer['extent'])} for layer in project['layers']],
+                'source_preserved':True}
+
+    @server.tool(annotations={'readOnlyHint':False,'destructiveHint':False,'idempotentHint':True,'openWorldHint':False})
+    def mapgis_make_project(layers:list[str],out:str,
+                            extent:Annotated[list[float],Field(min_length=4,max_length=4)]|None=None,
+                            scale:float|None=None,template:str|None=None,
+                            request_id:str|None=None)->dict:
+        """Write an editable MPJ from saved WP/WL/WT layers, in draw order (bottom layer first). Pure Python: no native runtime, no mouse, no licence bypass. Names are stored relative, so the layer files must already sit beside the project. Pass template=<saved MPJ> to clone its header, per-kind record prototypes and trailer; reading and re-writing the same project is then byte-lossless (6-layer and 15-layer samples verified). The reply lists the layers, the project SHA-256 and any missing_files, which must be empty before the project can be opened."""
+        from .project_writer import write_project
+        if not layers:
+            raise BridgeError('MPJ_LAYERS: at least one layer is required')
+        import hashlib
+        result = write_project(out,layers,extent=extent,scale=scale,template=template)
+        target = Path(out).resolve()
+        return {'artifact_type':'project.mpj','kind':'MPJ','id':request_id,'output':str(target),
+                'candidate_sha256':hashlib.sha256(target.read_bytes()).hexdigest(),
+                'layers':[layer['file'] for layer in result['layers']],'count':result['count'],
+                'extent':list(result['extent']),'source_preserved':True,
+                'missing_files':[layer['file'] for layer in result['layers']
+                                 if not (target.parent/layer['file']).is_file()]}
+
+    @server.tool(annotations={'readOnlyHint':True,'openWorldHint':False})
     def mapgis_native_legend_info(file:str,expected_sha256:str)->dict:
         """Read a saved CLN with the installed mapleg60 SDK in a private process, returning ordered point/line/region names, descriptions, signed class codes and supported native styles. The original CLN remains unchanged. This reads catalog items; CLN alone does not specify the generated page layout or the system symbol library. Use prepare_native_legend for a new edited catalog and editable layout. No mouse, registry changes or licence bypass."""
         return native_legend_info(bridge.root,file,expected_sha256)

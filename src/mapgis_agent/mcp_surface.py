@@ -525,6 +525,51 @@ def register_modern_tools(server: StructuredFastMCP, legacy: FastMCP, bridge: Br
         """Compare saved native vectors by physical records, geometry, attributes, style and coordinate headers."""
         return await operations.invoke('mapgis_compare_files', {'before': before, 'after': after, 'limit': limit})
 
+    @server.tool(annotations=_READ)
+    async def mapgis_project_info(file: str, expected_sha256: str | None = None) -> dict:
+        """Read a saved MPJ: ordered layers, kinds, display state, boxes and trailer size. Never writes."""
+        import hashlib
+        from .project_writer import read_project
+        target = Path(file).resolve(strict=True)
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        if expected_sha256 is not None and digest.lower() != expected_sha256.lower():
+            raise BridgeError('STALE_SOURCE: project hash does not match expected_sha256')
+        project = read_project(target)
+        return {'artifact_type': 'project.mpj', 'output': str(target), 'sha256': digest,
+                'count': project['count'], 'extent': list(project['extent']),
+                'trailer_bytes': len(project['trailer']),
+                'layers': [{'file': layer['file'], 'kind': layer['kind'],
+                            'state': layer['state'], 'extent': list(layer['extent'])}
+                           for layer in project['layers']]}
+
+    @server.tool(annotations=_PREPARE)
+    async def mapgis_make_project(layers: list[str], out: str,
+                                  extent: Annotated[list[float], Field(min_length=4, max_length=4)] | None = None,
+                                  scale: float | None = None, template: str | None = None,
+                                  request_id: str | None = None) -> dict:
+        """Write an editable MPJ listing saved WP/WL/WT layers in draw order. Pure Python, no native runtime.
+
+        Names are stored relative, so the layer files must already sit beside the
+        project. Re-using a saved project as the template keeps every unknown byte:
+        reading and writing the same project is byte-lossless.
+        """
+        from .project_writer import write_project
+        if not layers:
+            raise BridgeError('MPJ_LAYERS: at least one layer is required')
+
+        def build() -> dict:
+            result = write_project(out, layers, extent=extent, scale=scale, template=template)
+            target = Path(out).resolve()
+            digest = sha(target.read_bytes())
+            missing = [layer['file'] for layer in result['layers']
+                       if not (target.parent / layer['file']).is_file()]
+            return {'artifact_type': 'project.mpj', 'kind': 'MPJ', 'id': request_id,
+                    'output': str(target), 'candidate_sha256': digest,
+                    'layers': [layer['file'] for layer in result['layers']],
+                    'count': result['count'], 'extent': list(result['extent']),
+                    'missing_files': missing, 'source_preserved': True}
+        return await asyncio.to_thread(build)
+
     if surface == 'hybrid':
         for name, description in _DIRECT_TOOLS.items():
             tool = operations.tools[name]
